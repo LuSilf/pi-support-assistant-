@@ -1,9 +1,23 @@
 node_modules/
+
+# Local env / secrets
+.env
+.env.local
+
+# Generated sqlite indexes
 data/*.db
 data/*.db-shm
 data/*.db-wal
-.env
-.env.local
-*.log
+
+# Build artifacts
 dist/
+
+# Logs
+*.log
+logs/
+
+# OS
 .DS_Store
+
+# Claude Code harness
+.claude/
