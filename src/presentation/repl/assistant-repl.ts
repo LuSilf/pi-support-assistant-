@@ -4,7 +4,9 @@ import pc from "picocolors";
 import { parseAssistantCommand, type AssistantCommand } from "./assistant-slash-parser";
 
 export type ReplHandlers = {
-  onHelp: (question: string) => Promise<void>;
+  onAsk: (question: string) => Promise<void>;
+  onTicket: (ticketId: string) => Promise<void>;
+  onUser: (userId: string) => Promise<void>;
   onReindex: () => Promise<void>;
   onTools: () => Promise<void>;
   onClear: () => Promise<void>;
@@ -24,7 +26,7 @@ export async function runAssistantRepl(options: ReplOptions): Promise<void> {
   const rl = readline.createInterface({
     input,
     output,
-    prompt: pc.bold(pc.cyan("assistant> ")),
+    prompt: pc.bold(pc.cyan("support> ")),
     terminal: process.stdout.isTTY,
   });
 
@@ -38,7 +40,7 @@ export async function runAssistantRepl(options: ReplOptions): Promise<void> {
 
   output.write(
     pc.dim(
-      "AI-ассистент проекта. Команды: /help <вопрос>, /reindex, /tools, /clear, /quit. Ctrl+C — выход.\n",
+      "Ассистент поддержки PixelDesk. Команды: /ticket <id>, /user <id>, /clear, /reindex, /tools, /quit. Любая строка без / — вопрос.\n",
     ),
   );
   rl.prompt();
@@ -60,7 +62,6 @@ export async function runAssistantRepl(options: ReplOptions): Promise<void> {
     rl.prompt();
   }
 
-  // EOF (Ctrl+D / end of pipe). Treat as quit.
   if (!quitRequested) {
     await options.handlers.onQuit();
   }
@@ -72,8 +73,14 @@ async function dispatchCommand(
   output: NodeJS.WritableStream,
 ): Promise<void> {
   switch (command.kind) {
-    case "help":
-      await handlers.onHelp(command.question);
+    case "ask":
+      await handlers.onAsk(command.question);
+      return;
+    case "ticket":
+      await handlers.onTicket(command.ticketId);
+      return;
+    case "user":
+      await handlers.onUser(command.userId);
       return;
     case "reindex":
       await handlers.onReindex();

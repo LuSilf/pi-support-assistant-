@@ -1,44 +1,46 @@
 import pc from "picocolors";
 
 import { DocsIndexer, type IndexerEvent } from "../../domain/services/docs-indexer";
-import { FixedSizeChunker } from "../../domain/services/chunkers/fixed-size-chunker";
 import { StructuralMarkdownChunker } from "../../domain/services/chunkers/structural-markdown-chunker";
 import { OllamaEmbedder } from "../../api/ollama/ollama-embedder";
 import { SqliteVectorIndex } from "../../storage/sqlite/sqlite-vector-index";
 import type { Chunker } from "../../domain/ports/chunker";
-import type { AssistantConfig } from "../../domain/services/assistant-config";
+import type { SupportConfig } from "../../domain/services/support-config";
 
 import { createBunGlobFs } from "./bun-glob-fs";
 
-const INCLUDE_PATTERNS = ["README.md", "spring-boot-summary.md", "src/**/*.ts"];
-const IGNORE_PATTERNS = [
-  "node_modules/**",
-  ".git/**",
-  "data/**",
-  "**/*.lock",
-  "**/*.test.ts",
-  "**/*.d.ts",
-];
 const EMBEDDING_DIMENSION = 768;
+const IGNORE_PATTERNS = ["node_modules/**", ".git/**", "**/*.lock", "**/*.test.ts"];
 
-export function buildDocsIndexer(config: AssistantConfig): DocsIndexer {
+export function buildSupportDocsIndexer(config: SupportConfig): DocsIndexer {
   const fileSystem = createBunGlobFs(config.projectRoot);
+  const markdownChunker: Chunker = new StructuralMarkdownChunker({
+    primaryLevel: 2,
+    splitLevel: 3,
+    maxSize: 2000,
+  });
   const chunkerByExt = new Map<string, Chunker>();
-  chunkerByExt.set(".md", new StructuralMarkdownChunker({ primaryLevel: 2, splitLevel: 3, maxSize: 2000 }));
-  chunkerByExt.set(".ts", new FixedSizeChunker({ size: 1500, overlap: 200 }));
+  chunkerByExt.set(".md", markdownChunker);
+
   const embedder = new OllamaEmbedder({
     baseUrl: config.embeddingBaseUrl,
     model: config.embeddingModel,
     dimension: EMBEDDING_DIMENSION,
   });
   const vectorIndex = new SqliteVectorIndex();
+
+  const includePatterns = [
+    `${config.faqRoot}/**/*.md`,
+    `${config.docsRoot}/**/*.md`,
+  ];
+
   return new DocsIndexer({
     fileSystem,
     chunkerByExtension: chunkerByExt,
     embedder,
     vectorIndex,
     projectRoot: config.projectRoot,
-    includePatterns: INCLUDE_PATTERNS,
+    includePatterns,
     ignorePatterns: IGNORE_PATTERNS,
   });
 }
