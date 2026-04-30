@@ -9,7 +9,11 @@ export function getDb(): Database {
   return db;
 }
 
-export function initDb(dbPath: string): void {
+export function initDb(dbPath: string, embeddingDimension = 768): void {
+  if (!Number.isInteger(embeddingDimension) || embeddingDimension <= 0) {
+    throw new Error(`embeddingDimension must be a positive integer, got ${embeddingDimension}`);
+  }
+
   mkdirSync(dirname(dbPath), { recursive: true });
 
   db = new Database(dbPath);
@@ -38,7 +42,7 @@ export function initDb(dbPath: string): void {
   db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(
       chunk_id INTEGER PRIMARY KEY,
-      embedding float[768]
+      embedding float[${embeddingDimension}]
     );
   `);
 }

@@ -30,11 +30,9 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-const EMBEDDING_DIMENSION = 768;
-
 const config: SupportConfig = loadSupportConfig((name) => process.env[name], fail);
 
-initDb(config.dbPath);
+initDb(config.dbPath, config.embeddingDimension);
 
 console.log(pc.dim(`[support] llm: ${config.llmModel} via ${config.llmBaseUrl}`));
 console.log(pc.dim(`[support] db: ${config.dbPath}, top_k=${config.topK}, tool_loop_max=${config.toolLoopMax}`));
@@ -55,7 +53,8 @@ const llmClient = new OpenAIAssistantLLMClient(openai);
 const embedder = new OllamaEmbedder({
   baseUrl: config.embeddingBaseUrl,
   model: config.embeddingModel,
-  dimension: EMBEDDING_DIMENSION,
+  dimension: config.embeddingDimension,
+  batchSize: config.embeddingBatchSize,
 });
 const vectorIndex = new SqliteVectorIndex();
 
@@ -178,7 +177,10 @@ const handlers = {
             }\n`,
           ),
         );
-        if (tooDistant) {
+        // Pre-refusal по distance — только когда у LLM нет MCP-тулов,
+        // которыми он мог бы добрать ответ. Если тулы есть, доверяем
+        // LLM решить: ответить по контексту, позвать тул или отказаться.
+        if (tooDistant && mcpTools.length === 0) {
           process.stdout.write(
             pc.yellow(
               "К сожалению, в базе знаний нет уверенного ответа на этот вопрос. " +

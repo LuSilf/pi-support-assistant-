@@ -9,7 +9,6 @@ import type { SupportConfig } from "../../domain/services/support-config";
 
 import { createBunGlobFs } from "./bun-glob-fs";
 
-const EMBEDDING_DIMENSION = 768;
 const IGNORE_PATTERNS = ["node_modules/**", ".git/**", "**/*.lock", "**/*.test.ts"];
 
 export function buildSupportDocsIndexer(config: SupportConfig): DocsIndexer {
@@ -25,7 +24,8 @@ export function buildSupportDocsIndexer(config: SupportConfig): DocsIndexer {
   const embedder = new OllamaEmbedder({
     baseUrl: config.embeddingBaseUrl,
     model: config.embeddingModel,
-    dimension: EMBEDDING_DIMENSION,
+    dimension: config.embeddingDimension,
+    batchSize: config.embeddingBatchSize,
   });
   const vectorIndex = new SqliteVectorIndex();
 

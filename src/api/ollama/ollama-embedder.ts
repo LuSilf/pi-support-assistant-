@@ -4,6 +4,13 @@ export type OllamaEmbedderConfig = {
   baseUrl: string;
   model: string;
   dimension: number;
+  /**
+   * Maximum number of inputs per HTTP request to /api/embed.
+   * Some Ollama models (bge-m3 with batch>1, mxbai-embed-large with long
+   * batches) need batchSize=1 to avoid NaN/context-overflow errors.
+   * Default Infinity = single request with all texts.
+   */
+  batchSize?: number;
 };
 
 type OllamaEmbedResponse = {
@@ -13,14 +20,26 @@ type OllamaEmbedResponse = {
 
 export class OllamaEmbedder implements Embedder {
   readonly dimension: number;
+  private readonly batchSize: number;
 
   constructor(private readonly config: OllamaEmbedderConfig) {
     this.dimension = config.dimension;
+    this.batchSize = config.batchSize && config.batchSize > 0 ? config.batchSize : Infinity;
   }
 
   async embed(texts: string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
 
+    const out: Float32Array[] = [];
+    for (let start = 0; start < texts.length; start += this.batchSize) {
+      const chunk = texts.slice(start, start + this.batchSize);
+      const vectors = await this.embedBatch(chunk);
+      for (const v of vectors) out.push(v);
+    }
+    return out;
+  }
+
+  private async embedBatch(texts: string[]): Promise<Float32Array[]> {
     const url = `${this.config.baseUrl.replace(/\/$/, "")}/api/embed`;
     const response = await fetch(url, {
       method: "POST",
