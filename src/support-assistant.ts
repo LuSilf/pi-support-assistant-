@@ -5,28 +5,28 @@ import { initDb, getDb } from "./db";
 import { OllamaEmbedder } from "./api/ollama/ollama-embedder";
 import { OpenAIAssistantLLMClient } from "./api/openai/openai-assistant-llm";
 import { SqliteVectorIndex } from "./storage/sqlite/sqlite-vector-index";
-import { loadSupportConfig } from "./domain/services/support-config";
+import { loadSupportConfig, type SupportConfig } from "./domain/services/support-config";
 import {
   AssistantOrchestrator,
   type AssistantHistoryEntry,
 } from "./domain/services/assistant-orchestrator";
 import { runAssistantRepl } from "./presentation/repl/assistant-repl";
 import { buildSupportDocsIndexer, runReindex } from "./presentation/repl/assistant-reindex";
+import { JsonCrmRepository } from "./domain/services/crm-repository";
+import {
+  SupportContextService,
+  type SupportContext,
+} from "./domain/services/support-context-service";
+import { formatSupportSystemPromptHeader } from "./domain/services/support-system-prompt";
 
 function fail(message: string): never {
   console.error(pc.red(message));
   process.exit(1);
 }
 
-const SYSTEM_PROMPT_HEADER = [
-  "Ты — AI-ассистент поддержки SaaS PixelDesk (таск-трекер для дизайнеров).",
-  "Отвечай по-русски, кратко и по делу. Опирайся на контекст из FAQ и документации, который тебе дан ниже.",
-  "Если ответа в контексте нет — честно скажи, что не знаешь, не выдумывай.",
-].join(" ");
-
 const EMBEDDING_DIMENSION = 768;
 
-const config = loadSupportConfig((name) => process.env[name], fail);
+const config: SupportConfig = loadSupportConfig((name) => process.env[name], fail);
 
 initDb(config.dbPath);
 
@@ -35,8 +35,7 @@ console.log(pc.dim(`[support] db: ${config.dbPath}, top_k=${config.topK}, tool_l
 
 const indexer = buildSupportDocsIndexer(config);
 
-const indexEmpty = isIndexEmpty();
-if (indexEmpty) {
+if (isIndexEmpty()) {
   console.log(pc.dim("[support] индекс пуст — запускаю индексацию FAQ + docs..."));
   await runReindex(indexer, process.stdout);
 }
@@ -54,20 +53,35 @@ const embedder = new OllamaEmbedder({
 });
 const vectorIndex = new SqliteVectorIndex();
 
-const orchestrator = new AssistantOrchestrator({
-  llmClient,
-  embedder,
-  vectorIndex,
-  model: config.llmModel,
-  topK: config.topK,
-  systemPromptHeader: SYSTEM_PROMPT_HEADER,
-  toolLoopMax: config.toolLoopMax,
-});
+const crmRepo = new JsonCrmRepository(config.crmDataPath);
+const contextService = new SupportContextService(crmRepo);
 
+let currentContext: SupportContext | null = null;
 const history: AssistantHistoryEntry[] = [];
+
+function buildOrchestrator(): AssistantOrchestrator {
+  return new AssistantOrchestrator({
+    llmClient,
+    embedder,
+    vectorIndex,
+    model: config.llmModel,
+    topK: config.topK,
+    systemPromptHeader: formatSupportSystemPromptHeader(currentContext),
+    toolLoopMax: config.toolLoopMax,
+  });
+}
+
+function describeContext(ctx: SupportContext): string {
+  const u = ctx.user;
+  const userPart = `${u.name} (id=${u.id}, ${u.plan}, ${u.openTicketsCount} open)`;
+  if (!ctx.ticket) return `пользователь: ${userPart}`;
+  const t = ctx.ticket;
+  return `тикет #${t.id} «${t.title}» (${t.status}/${t.priority}); пользователь: ${userPart}`;
+}
 
 const handlers = {
   async onAsk(question: string): Promise<void> {
+    const orchestrator = buildOrchestrator();
     let answer = "";
     let hasOutput = false;
     for await (const event of orchestrator.ask(question, history)) {
@@ -105,22 +119,41 @@ const handlers = {
       history.push({ role: "assistant", content: answer });
     }
   },
-  async onTicket(_ticketId: string): Promise<void> {
-    console.log(pc.yellow("[ticket] контекст тикета будет реализован в Фазе 2"));
+
+  async onTicket(ticketId: string): Promise<void> {
+    const ctx = contextService.loadContext({ ticketId });
+    if (!ctx) {
+      console.log(pc.yellow(`[ticket] тикет #${ticketId} не найден или связанный пользователь не существует`));
+      return;
+    }
+    currentContext = ctx;
+    console.log(pc.green(`[ticket] контекст установлен: ${describeContext(ctx)}`));
   },
-  async onUser(_userId: string): Promise<void> {
-    console.log(pc.yellow("[user] контекст пользователя будет реализован в Фазе 2"));
+
+  async onUser(userId: string): Promise<void> {
+    const ctx = contextService.loadContext({ userId });
+    if (!ctx) {
+      console.log(pc.yellow(`[user] пользователь id=${userId} не найден`));
+      return;
+    }
+    currentContext = ctx;
+    console.log(pc.green(`[user] контекст установлен: ${describeContext(ctx)}`));
   },
+
   async onReindex(): Promise<void> {
     await runReindex(indexer, process.stdout);
   },
+
   async onTools(): Promise<void> {
     console.log(pc.yellow("[tools] MCP не подключён (будет в Фазе 3)"));
   },
+
   async onClear(): Promise<void> {
     history.length = 0;
-    console.log(pc.dim("[clear] история сброшена"));
+    currentContext = null;
+    console.log(pc.dim("[clear] контекст и история сброшены"));
   },
+
   async onQuit(): Promise<void> {
     console.log(pc.dim("[support] до встречи."));
   },
