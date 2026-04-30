@@ -155,9 +155,30 @@ const handlers = {
     const orchestrator = buildOrchestrator();
     let answer = "";
     let hasOutput = false;
+    let refused = false;
     for await (const event of orchestrator.ask(question, history)) {
       if (event.kind === "retrieval") {
-        process.stdout.write(pc.dim(`[retrieval] ${event.hits.length} chunks\n`));
+        const topDistance = event.hits[0]?.distance;
+        const tooDistant =
+          event.hits.length === 0 ||
+          (topDistance !== undefined && topDistance > config.refusalDistanceThreshold);
+        process.stdout.write(
+          pc.dim(
+            `[retrieval] ${event.hits.length} chunks${
+              topDistance !== undefined ? `, top distance=${topDistance.toFixed(3)}` : ""
+            }\n`,
+          ),
+        );
+        if (tooDistant) {
+          process.stdout.write(
+            pc.yellow(
+              "К сожалению, в базе знаний нет уверенного ответа на этот вопрос. " +
+                "Уточните формулировку или обратитесь в поддержку: support@pixeldesk.io.\n",
+            ),
+          );
+          refused = true;
+          break;
+        }
       } else if (event.kind === "tool_call") {
         const argsPretty = event.args.length > 100 ? event.args.slice(0, 97) + "..." : event.args;
         process.stdout.write(pc.dim(`→ ${event.name}(${argsPretty})\n`));
