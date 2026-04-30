@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import pc from "picocolors";
+import { resolve } from "node:path";
 
 import { initDb, getDb } from "./db";
 import { OllamaEmbedder } from "./api/ollama/ollama-embedder";
@@ -18,6 +19,11 @@ import {
   type SupportContext,
 } from "./domain/services/support-context-service";
 import { formatSupportSystemPromptHeader } from "./domain/services/support-system-prompt";
+import { McpClientService, type McpConnection } from "./domain/services/mcp-client-service";
+import type {
+  AssistantToolDefinition,
+  AssistantToolCall,
+} from "./domain/ports/assistant-llm";
 
 function fail(message: string): never {
   console.error(pc.red(message));
@@ -56,6 +62,50 @@ const vectorIndex = new SqliteVectorIndex();
 const crmRepo = new JsonCrmRepository(config.crmDataPath);
 const contextService = new SupportContextService(crmRepo);
 
+// --- MCP -------------------------------------------------------------
+const mcpService = new McpClientService();
+let mcpConnection: McpConnection | null = null;
+let mcpTools: AssistantToolDefinition[] = [];
+
+const mcpServerPath = resolve(config.projectRoot, "src/mcp/support-crm-server.ts");
+try {
+  mcpConnection = await mcpService.connect({
+    name: "support-crm-server",
+    command: "bun",
+    args: ["run", mcpServerPath, config.crmDataPath],
+    cwd: config.projectRoot,
+  });
+  const tools = await mcpService.listToolsFromConnection(mcpConnection);
+  mcpTools = tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: (t.inputSchema as Record<string, unknown>) ?? { type: "object", properties: {} },
+  }));
+  console.log(pc.dim(`[mcp] подключён support-crm-server, ${mcpTools.length} тулов`));
+} catch (err) {
+  console.error(pc.yellow(`[mcp] не удалось запустить MCP-сервер: ${err instanceof Error ? err.message : String(err)}`));
+  console.error(pc.yellow("[mcp] продолжаю без CRM-тулов (только RAG)"));
+}
+
+const toolExecutor = mcpConnection
+  ? async (call: AssistantToolCall) => {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed =
+          call.arguments.trim().length > 0
+            ? (JSON.parse(call.arguments) as Record<string, unknown>)
+            : {};
+      } catch (err) {
+        return {
+          content: `invalid JSON in tool arguments: ${err instanceof Error ? err.message : String(err)}`,
+          isError: true,
+        };
+      }
+      return mcpService.callTool(mcpConnection!, call.name, parsed);
+    }
+  : undefined;
+
+// --- State -----------------------------------------------------------
 let currentContext: SupportContext | null = null;
 const history: AssistantHistoryEntry[] = [];
 
@@ -68,6 +118,8 @@ function buildOrchestrator(): AssistantOrchestrator {
     topK: config.topK,
     systemPromptHeader: formatSupportSystemPromptHeader(currentContext),
     toolLoopMax: config.toolLoopMax,
+    tools: mcpTools.length > 0 ? mcpTools : undefined,
+    toolExecutor,
   });
 }
 
@@ -79,6 +131,25 @@ function describeContext(ctx: SupportContext): string {
   return `тикет #${t.id} «${t.title}» (${t.status}/${t.priority}); пользователь: ${userPart}`;
 }
 
+// --- Shutdown --------------------------------------------------------
+let shuttingDown = false;
+async function shutdown(): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (mcpConnection) {
+    try {
+      await mcpService.disconnect(mcpConnection);
+    } catch {
+      // best-effort
+    }
+  }
+}
+
+process.on("SIGTERM", () => {
+  void shutdown().then(() => process.exit(0));
+});
+
+// --- Handlers --------------------------------------------------------
 const handlers = {
   async onAsk(question: string): Promise<void> {
     const orchestrator = buildOrchestrator();
@@ -145,7 +216,14 @@ const handlers = {
   },
 
   async onTools(): Promise<void> {
-    console.log(pc.yellow("[tools] MCP не подключён (будет в Фазе 3)"));
+    if (mcpTools.length === 0) {
+      console.log(pc.yellow("[tools] MCP не подключён"));
+      return;
+    }
+    console.log(pc.bold("Доступные MCP-тулы:"));
+    for (const t of mcpTools) {
+      console.log(`  ${pc.green(t.name)} — ${t.description}`);
+    }
   },
 
   async onClear(): Promise<void> {
@@ -156,10 +234,12 @@ const handlers = {
 
   async onQuit(): Promise<void> {
     console.log(pc.dim("[support] до встречи."));
+    await shutdown();
   },
 };
 
 await runAssistantRepl({ handlers });
+await shutdown();
 
 function isIndexEmpty(): boolean {
   const db = getDb();
