@@ -39,6 +39,11 @@ export type AssistantOrchestratorDeps = {
   toolLoopMax: number;
   tools?: AssistantToolDefinition[];
   toolExecutor?: ToolExecutor;
+  /**
+   * Optional override for default RAG-style instructions (cite [N], refuse on
+   * empty context). When provided, replaces the built-in DEFAULT_INSTRUCTIONS.
+   */
+  instructionsOverride?: string;
 };
 
 const DEFAULT_INSTRUCTIONS = [
@@ -51,8 +56,18 @@ export class AssistantOrchestrator {
   constructor(private readonly deps: AssistantOrchestratorDeps) {}
 
   async *ask(question: string, history: AssistantHistoryEntry[] = []): AsyncIterable<OrchestratorEvent> {
-    const { llmClient, embedder, vectorIndex, model, topK, systemPromptHeader, toolLoopMax, tools, toolExecutor } =
-      this.deps;
+    const {
+      llmClient,
+      embedder,
+      vectorIndex,
+      model,
+      topK,
+      systemPromptHeader,
+      toolLoopMax,
+      tools,
+      toolExecutor,
+      instructionsOverride,
+    } = this.deps;
 
     let hits: VectorSearchHit[];
     try {
@@ -64,7 +79,7 @@ export class AssistantOrchestrator {
     }
     yield { kind: "retrieval", hits };
 
-    const systemContent = buildSystemPrompt(systemPromptHeader, hits);
+    const systemContent = buildSystemPrompt(systemPromptHeader, hits, instructionsOverride);
     const messages: AssistantChatMessage[] = [{ role: "system", content: systemContent }];
     for (const entry of history) {
       messages.push({ role: entry.role, content: entry.content });
@@ -118,8 +133,13 @@ export class AssistantOrchestrator {
   }
 }
 
-export function buildSystemPrompt(header: string, hits: VectorSearchHit[]): string {
-  const parts: string[] = [header.trim(), DEFAULT_INSTRUCTIONS];
+export function buildSystemPrompt(
+  header: string,
+  hits: VectorSearchHit[],
+  instructionsOverride?: string,
+): string {
+  const instructions = instructionsOverride ?? DEFAULT_INSTRUCTIONS;
+  const parts: string[] = [header.trim(), instructions];
   if (hits.length === 0) {
     parts.push("## Контекст\n\nКонтекст пуст. Отвечай честно: «не нашёл в документации».");
   } else {

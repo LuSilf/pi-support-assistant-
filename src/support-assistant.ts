@@ -109,6 +109,14 @@ const toolExecutor = mcpConnection
 let currentContext: SupportContext | null = null;
 const history: AssistantHistoryEntry[] = [];
 
+const SUPPORT_INSTRUCTIONS = [
+  "Используй контекст из FAQ и документации (раздел «## Контекст») как основу ответа.",
+  "Если в контексте есть релевантные фрагменты — отвечай по ним, цитируя источник как [N] (где N — номер источника).",
+  "Если есть блок [CONTEXT] с тикетом/пользователем — учитывай его (тариф, описание тикета) при формулировке ответа.",
+  "Если по теме вопроса в контексте действительно ничего нет — честно скажи «не нашёл в документации».",
+  "Не выдумывай факты, не упомянутые ни в контексте, ни в результатах tools.",
+].join(" ");
+
 function buildOrchestrator(): AssistantOrchestrator {
   return new AssistantOrchestrator({
     llmClient,
@@ -117,6 +125,7 @@ function buildOrchestrator(): AssistantOrchestrator {
     model: config.llmModel,
     topK: config.topK,
     systemPromptHeader: formatSupportSystemPromptHeader(currentContext),
+    instructionsOverride: SUPPORT_INSTRUCTIONS,
     toolLoopMax: config.toolLoopMax,
     tools: mcpTools.length > 0 ? mcpTools : undefined,
     toolExecutor,
